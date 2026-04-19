@@ -6,6 +6,9 @@ STOPWORDS="${2:-stopwords.txt}"
 OUTPUT_FILE="${3:-output.txt}"
 TOP_N="${TOP_N:-75}"
 RUNNER="${RUNNER:-local}"
+COUNT_REDUCERS="${COUNT_REDUCERS:-24}"
+SCORE_REDUCERS="${SCORE_REDUCERS:-24}"
+TOP_MERGE_REDUCERS="${TOP_MERGE_REDUCERS:-4}"
 
 if [[ "$RUNNER" == "hadoop" ]]; then
   WORK_DIR="${WORK_DIR:-hdfs:///user/${USER}/dic2026_assignment1_work}"
@@ -42,6 +45,7 @@ fi
 
 "$PYTHON_BIN" src/chi_square_counts.py \
   --stopwords "$STOPWORDS" \
+  --num-reducers "$COUNT_REDUCERS" \
   "${RUNNER_ARGS[@]}" \
   "$INPUT_JSONL" \
   --output-dir "$COUNTS_DIR" \
@@ -55,6 +59,8 @@ fi
 "$PYTHON_BIN" src/chi_square_top_terms.py \
   --global-counts-file "$GLOBAL_COUNTS_FILE" \
   --top-n "$TOP_N" \
+  --score-reducers "$SCORE_REDUCERS" \
+  --merge-reducers "$TOP_MERGE_REDUCERS" \
   "${RUNNER_ARGS[@]}" \
   "$COUNTS_DIR" \
   --output-dir "$TOP_TERMS_DIR" \

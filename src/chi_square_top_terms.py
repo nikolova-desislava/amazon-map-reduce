@@ -33,6 +33,18 @@ class ChiSquareTopTerms(MRJob):
             default=75,
             help="Number of highest chi-square terms to keep per category.",
         )
+        self.add_passthru_arg(
+            "--score-reducers",
+            type=int,
+            default=24,
+            help="Number of reducers for chi-square scoring and local pruning.",
+        )
+        self.add_passthru_arg(
+            "--merge-reducers",
+            type=int,
+            default=4,
+            help="Number of reducers for merging local top-term candidates.",
+        )
 
     def steps(self):
         return [
@@ -40,8 +52,19 @@ class ChiSquareTopTerms(MRJob):
                 mapper=self.mapper_group_counts_by_term,
                 reducer_init=self.reducer_score_init,
                 reducer=self.reducer_score_term,
+                reducer_final=self.reducer_score_final,
+                jobconf={
+                    "mapreduce.job.reduces": str(self.options.score_reducers),
+                    "mapred.reduce.tasks": str(self.options.score_reducers),
+                },
             ),
-            MRStep(reducer=self.reducer_keep_top_terms),
+            MRStep(
+                reducer=self.reducer_keep_top_terms,
+                jobconf={
+                    "mapreduce.job.reduces": str(self.options.merge_reducers),
+                    "mapred.reduce.tasks": str(self.options.merge_reducers),
+                },
+            ),
         ]
 
     def mapper_group_counts_by_term(self, _, line: str):
@@ -71,6 +94,9 @@ class ChiSquareTopTerms(MRJob):
             raise ValueError("Missing TOTAL count in counts file.")
         if not self.category_counts:
             raise ValueError("Missing CATEGORY counts in counts file.")
+        self.local_top_by_category: dict[str, list[tuple[float, str, dict]]] = {
+            category: [] for category in self.category_counts
+        }
 
     def reducer_score_term(self, term: str, rows):
         term_count = 0
@@ -107,7 +133,7 @@ class ChiSquareTopTerms(MRJob):
                 / denominator
             )
 
-            yield category, {
+            row = {
                 "term": term,
                 "chi_square": chi_square,
                 "A": a_count,
@@ -117,6 +143,17 @@ class ChiSquareTopTerms(MRJob):
                 "term_count": term_count,
                 "category_count": category_count,
             }
+            heap = self.local_top_by_category[category]
+            candidate = (chi_square, term, row)
+            if len(heap) < self.options.top_n:
+                heapq.heappush(heap, candidate)
+            elif candidate > heap[0]:
+                heapq.heapreplace(heap, candidate)
+
+    def reducer_score_final(self):
+        for category, heap in self.local_top_by_category.items():
+            for _chi_square, _term, row in heap:
+                yield category, row
 
     def reducer_keep_top_terms(self, category: str, rows):
         top_rows = heapq.nlargest(

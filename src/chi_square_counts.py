@@ -18,6 +18,7 @@ import json
 import re
 
 from mrjob.job import MRJob
+from mrjob.step import MRStep
 
 
 TOKEN_DELIMITER_PATTERN = "[ \\t\\n\\r0-9()\\[\\]{}.!?,;:+=\\-_\\\"'`~#@&*%\\u20ac$\\u00a7\\\\/]+"
@@ -34,6 +35,26 @@ class ChiSquareCounts(MRJob):
             required=True,
             help="Path to newline-separated stopwords.",
         )
+        self.add_passthru_arg(
+            "--num-reducers",
+            type=int,
+            default=24,
+            help="Number of reducers for the document-counting job.",
+        )
+
+    def steps(self):
+        return [
+            MRStep(
+                mapper_init=self.mapper_init,
+                mapper=self.mapper,
+                combiner=self.combiner,
+                reducer=self.reducer,
+                jobconf={
+                    "mapreduce.job.reduces": str(self.options.num_reducers),
+                    "mapred.reduce.tasks": str(self.options.num_reducers),
+                },
+            )
+        ]
 
     def mapper_init(self) -> None:
         with open(self.options.stopwords, encoding="utf-8") as handle:
