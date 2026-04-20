@@ -1,48 +1,214 @@
-# MapReduce Review Analysis
+# DIC 2026 Assignment 1: Chi-Square Term Selection
 
-Local-first structure for developing MapReduce and later ML experiments on Amazon review JSONL data.
+This repository contains the final MapReduce implementation for Assignment 1. The code uses `mrjob` to select unigram terms that discriminate between Amazon review categories using the chi-square statistic.
 
-## Layout
+The final TUWEL submission zip should contain:
 
 ```text
-A0_description.md              Assignment notes and adapted cluster checklist
-data/raw/reviews_devset.json   Local JSONL dev input
-data/resources/stopwords.txt   Stopword list
-docs/local_plan.md             Step-by-step local development plan
-jobs/                          MRJob scripts runnable locally or on Hadoop
-notebooks/main.ipynb           Original exploration notebook, paths updated
-outputs/                       Generated local/cluster outputs, ignored by git
-scripts/                       Reproducible command wrappers
-src/reviews_mapreduce/         Shared local utilities
-main.py                        Small local CLI for inspection/token previews
+output.txt
+report.pdf
+src/
+README.md
 ```
 
-## Setup
+`report.pdf` must be added separately before final submission.
+
+## Files
+
+```text
+output.txt
+```
+
+Development-set result file in the required assignment format:
+
+- 22 category lines sorted alphabetically.
+- Each category line contains 75 `term:chi_square` entries in descending chi-square order.
+- The final line contains the merged dictionary, with all selected terms deduplicated and sorted alphabetically.
+
+```text
+src/chi_square_counts.py
+```
+
+First MapReduce job. Reads JSONL reviews and emits document-frequency counts:
+
+- `TOTAL`: total number of reviews.
+- `CATEGORY`: number of reviews per category.
+- `TERM`: number of reviews containing each unigram term.
+- `TERM_CATEGORY`: number of reviews in each category containing each unigram term.
+
+The mapper performs the required preprocessing:
+
+- tokenization to unigrams using the assignment delimiters,
+- case folding,
+- stopword filtering,
+- removal of one-character tokens,
+- conversion to a set so each review contributes at most once per term.
+
+```text
+src/chi_square_global_counts.py
+```
+
+Second MapReduce job. Extracts the small global statistics from the full count table:
+
+- total review count,
+- category counts.
+
+These values are passed as a side file to the chi-square scoring job.
+
+```text
+src/chi_square_top_terms.py
+```
+
+Third MapReduce job. Computes chi-square scores for every unigram term and every category.
+
+For each term/category pair it computes:
+
+```text
+A = reviews in the category containing the term
+B = reviews outside the category containing the term
+C = reviews in the category not containing the term
+D = reviews outside the category not containing the term
+```
+
+Then:
+
+```text
+chi_square = N * (A * D - B * C)^2
+             / ((A + B) * (C + D) * (A + C) * (B + D))
+```
+
+For efficiency, each scoring reducer keeps a local top-75 heap per category and emits only local top candidates. A second reducer step merges those candidates and keeps the final top 75 terms per category.
+
+```text
+src/format_output.py
+```
+
+Final MapReduce job. Converts the top-75 output into the exact required `output.txt` format:
+
+```text
+<category> term_1:chi_square term_2:chi_square ... term_75:chi_square
+```
+
+The final line is the merged dictionary.
+
+```text
+src/run_all_jobs.sh
+```
+
+Runner script that executes all jobs in the correct order.
+
+Arguments:
+
+```text
+bash src/run_all_jobs.sh <input_jsonl> <stopwords_file> <output_file>
+```
+
+Defaults:
+
+```text
+input_jsonl=reviews_devset.json
+stopwords_file=stopwords.txt
+output_file=output.txt
+```
+
+Important environment variables:
+
+```text
+RUNNER=local|hadoop
+HADOOP_STREAMING_JAR=/path/to/hadoop-streaming.jar
+WORK_DIR=hdfs:///user/$USER/dic2026_assignment1_work
+TOP_N=75
+COUNT_REDUCERS=48
+SCORE_REDUCERS=48
+TOP_MERGE_REDUCERS=8
+```
+
+## Run On TU Wien Hadoop Devset
+
+From the project directory on the cluster:
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+RUNNER=hadoop \
+HADOOP_STREAMING_JAR=/usr/lib/hadoop/tools/lib/hadoop-streaming-3.3.6.jar \
+WORK_DIR=hdfs:///user/$USER/dic2026_assignment1_dev_work \
+COUNT_REDUCERS=24 \
+SCORE_REDUCERS=24 \
+TOP_MERGE_REDUCERS=4 \
+bash src/run_all_jobs.sh \
+  hdfs:///dic_shared/amazon-reviews/full/reviews_devset.json \
+  stopwords.txt \
+  output.txt
 ```
 
-## Local smoke checks
+## Run On Full Dataset
+
+Clean any previous full-run work directory:
 
 ```bash
-python main.py inspect --limit 1000
-python main.py sample-tokens --records 3
-bash scripts/run_local_wordcount.sh
-bash scripts/run_local_category_summary.sh
+hadoop fs -rm -r -f hdfs:///user/$USER/dic2026_assignment1_full_work
 ```
 
-## Cluster handoff
-
-The MapReduce jobs use `mrjob`, so the same job files can run locally with `-r local` and on Hadoop with `-r hadoop`.
+Run with timing:
 
 ```bash
-hadoop fs -mkdir -p hdfs:///user/<yourUser>/reviews
-hadoop fs -put data/raw/reviews_devset.json hdfs:///user/<yourUser>/reviews/
-bash scripts/run_cluster_wordcount.sh <yourUser>
+{ time RUNNER=hadoop \
+HADOOP_STREAMING_JAR=/usr/lib/hadoop/tools/lib/hadoop-streaming-3.3.6.jar \
+WORK_DIR=hdfs:///user/$USER/dic2026_assignment1_full_work \
+COUNT_REDUCERS=48 \
+SCORE_REDUCERS=48 \
+TOP_MERGE_REDUCERS=8 \
+bash src/run_all_jobs.sh \
+  hdfs:///dic_shared/amazon-reviews/full/reviewscombined.json \
+  stopwords.txt \
+  output.txt ; } 2>&1 | tee full_run.log
 ```
 
-See `docs/local_plan.md` for the actual development sequence.
+The required final result is the `output.txt` generated from the full dataset.
 
+## Validate Output
+
+Check that the output has 22 category lines plus one merged dictionary line:
+
+```bash
+wc -l output.txt
+```
+
+Expected:
+
+```text
+23 output.txt
+```
+
+Check that every category line has exactly 75 selected terms:
+
+```bash
+awk 'NR<23 {print NF-1}' output.txt | sort -nu
+```
+
+Expected:
+
+```text
+75
+```
+
+Check that the merged dictionary is non-empty:
+
+```bash
+tail -n 1 output.txt | wc -w
+```
+
+## Create Submission Zip
+
+After adding `report.pdf`, create the final zip:
+
+```bash
+zip -r <groupID>_DIC2026_Assignment_1.zip output.txt report.pdf src README.md \
+  -x 'src/**/__pycache__/*' 'src/**/*.pyc'
+```
+
+For a temporary second attempt zip:
+
+```bash
+zip -r second_attempt.zip output.txt report.pdf src README.md \
+  -x 'src/**/__pycache__/*' 'src/**/*.pyc'
+```

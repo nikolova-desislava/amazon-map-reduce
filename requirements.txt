@@ -1,4 +1,0 @@
-mrjob==0.7.4
-numpy==1.26.4
-pandas==2.2.2
-setuptools>=69
