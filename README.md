@@ -1,33 +1,10 @@
-# DIC 2026 Assignment 1: Chi-Square Term Selection
+# Assignment 1: Text Processing Fundamentals using MapReduce 
 
 This repository contains the final MapReduce implementation for Assignment 1. The code uses `mrjob` to select unigram terms that discriminate between Amazon review categories using the chi-square statistic.
 
-The final TUWEL submission zip should contain:
-
-```text
-output.txt
-report.pdf
-src/
-README.md
-```
-
-`report.pdf` must be added separately before final submission.
 
 ## Files
 
-```text
-output.txt
-```
-
-Development-set result file in the required assignment format:
-
-- 22 category lines sorted alphabetically.
-- Each category line contains 75 `term:chi_square` entries in descending chi-square order.
-- The final line contains the merged dictionary, with all selected terms deduplicated and sorted alphabetically.
-
-```text
-src/chi_square_counts.py
-```
 
 First MapReduce job. Reads JSONL reviews and emits document-frequency counts:
 
@@ -164,51 +141,3 @@ bash src/run_all_jobs.sh \
 ```
 
 The required final result is the `output.txt` generated from the full dataset.
-
-## Validate Output
-
-Check that the output has 22 category lines plus one merged dictionary line:
-
-```bash
-wc -l output.txt
-```
-
-Expected:
-
-```text
-23 output.txt
-```
-
-Check that every category line has exactly 75 selected terms:
-
-```bash
-awk 'NR<23 {print NF-1}' output.txt | sort -nu
-```
-
-Expected:
-
-```text
-75
-```
-
-Check that the merged dictionary is non-empty:
-
-```bash
-tail -n 1 output.txt | wc -w
-```
-
-## Create Submission Zip
-
-After adding `report.pdf`, create the final zip:
-
-```bash
-zip -r <groupID>_DIC2026_Assignment_1.zip output.txt report.pdf src README.md \
-  -x 'src/**/__pycache__/*' 'src/**/*.pyc'
-```
-
-For a temporary second attempt zip:
-
-```bash
-zip -r second_attempt.zip output.txt report.pdf src README.md \
-  -x 'src/**/__pycache__/*' 'src/**/*.pyc'
-```
