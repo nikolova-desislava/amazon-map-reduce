@@ -1,104 +1,454 @@
-# Assignment 1: Text Processing Fundamentals using MapReduce 
+# Assignment 1: Text Processing Fundamentals using MapReduce
 
-This repository contains the final MapReduce implementation for Assignment 1. The code uses `mrjob` to select unigram terms that discriminate between Amazon review categories using the chi-square statistic.
+This project implements chi-square based unigram feature selection for the Amazon review dataset. The goal is to find terms that discriminate well between product categories, keep the top 75 terms per category, and merge those category-specific lists into one dictionary.
 
+The implementation uses Python `mrjob` and is intended to run on the TU Wien Hadoop cluster. The input dataset is read from HDFS; the stopword file is passed as a local file and shipped to mapper tasks by `mrjob`.
 
-## Files
+## Pipeline
 
+The complete pipeline has four MapReduce stages.
 
-First MapReduce job. Reads JSONL reviews and emits document-frequency counts:
+**Step 1: Count Document Statistics**
 
-- `TOTAL`: total number of reviews.
-- `CATEGORY`: number of reviews per category.
-- `TERM`: number of reviews containing each unigram term.
-- `TERM_CATEGORY`: number of reviews in each category containing each unigram term.
+File: `src/chi_square_counts.py`
 
-The mapper performs the required preprocessing:
+This job reads the raw JSONL review dataset. For each review, it tokenizes `reviewText`, removes stopwords and one-character tokens, converts the resulting token list to a set, and emits document-frequency counts. It produces the statistics needed for chi-square:
 
-- tokenization to unigrams using the assignment delimiters,
-- case folding,
-- stopword filtering,
-- removal of one-character tokens,
-- conversion to a set so each review contributes at most once per term.
+- total number of reviews,
+- number of reviews per category,
+- number of reviews containing each term,
+- number of reviews in each category containing each term.
 
-```text
-src/chi_square_global_counts.py
-```
+The set conversion is important because chi-square uses document frequency. A term counts once per review, even if it appears many times in that review.
 
-Second MapReduce job. Extracts the small global statistics from the full count table:
+**Step 2: Extract Global Counts**
 
-- total review count,
+File: `src/chi_square_global_counts.py`
+
+This job reads the full count output from Step 1 and extracts only the small global statistics:
+
+- total number of reviews,
 - category counts.
 
-These values are passed as a side file to the chi-square scoring job.
+The chi-square scoring job needs these values in every reducer. Keeping them in a small side file avoids passing the full count table to each reducer.
+
+**Step 3: Compute Chi-Square And Keep Top 75**
+
+File: `src/chi_square_top_terms.py`
+
+This job reads the count table from Step 1 and the global-count side file from Step 2. It groups counts by term, computes the chi-square score for each term against each category, and keeps the top 75 terms per category.
+
+For efficiency, the scoring reducers do not emit every computed term/category score. Each scoring reducer keeps a local top-75 heap for each category and emits only local candidates. A second reducer step merges those candidates into the final top 75 terms per category.
+
+**Step 4: Format Final Output**
+
+File: `src/format_output.py`
+
+This job reads the selected top-75 terms and writes the required `output.txt` format:
 
 ```text
-src/chi_square_top_terms.py
+<category> term_1:chi_square term_2:chi_square ... term_75:chi_square
 ```
 
-Third MapReduce job. Computes chi-square scores for every unigram term and every category.
+The category lines are sorted alphabetically. The final line contains the merged dictionary: all selected terms over all categories, deduplicated and sorted alphabetically.
 
-For each term/category pair it computes:
+## Required Files For Running
+
+On the cluster, the working directory only needs:
 
 ```text
-A = reviews in the category containing the term
-B = reviews outside the category containing the term
-C = reviews in the category not containing the term
-D = reviews outside the category not containing the term
+README.md
+stopwords.txt
+src/
 ```
 
-Then:
+The dataset does not need to be copied into the project folder. It is read from HDFS:
+
+```text
+hdfs:///dic_shared/amazon-reviews/full/reviews_devset.json
+hdfs:///dic_shared/amazon-reviews/full/reviewscombined.json
+```
+
+For final TUWEL submission, add:
+
+```text
+output.txt
+report.pdf
+```
+
+## Detailed File Documentation
+
+### `src/chi_square_counts.py`
+
+This file contains the first MapReduce job, implemented by the `ChiSquareCounts` class.
+
+**`TOKEN_DELIMITER_PATTERN` and `TOKEN_SPLIT_RE`**
+
+Define the assignment tokenizer. The delimiter set includes whitespace, tabs, newlines, digits, and the required punctuation/symbol characters:
+
+```text
+()[]{}.!?,;:+=-_"'`~#@&*%€$§\/
+```
+
+**`ChiSquareCounts.configure_args(self)`**
+
+Defines command-line parameters:
+
+- `--stopwords`: path to the stopword file. Required.
+- `--num-reducers`: number of reducers for the counting job. Default is `24`.
+
+`mrjob` uploads the stopword file to Hadoop workers automatically because it is registered with `add_file_arg`.
+
+**`ChiSquareCounts.steps(self)`**
+
+Defines the single MapReduce step:
+
+- mapper initialization loads stopwords,
+- mapper emits count records,
+- combiner sums local counts,
+- reducer sums global counts.
+
+The step also sets the Hadoop reducer count from `--num-reducers`.
+
+**`ChiSquareCounts.mapper_init(self)`**
+
+Loads the stopword file into a Python `set`. A set is used so stopword lookup is constant time.
+
+Input:
+
+```text
+stopwords.txt
+```
+
+Output:
+
+```text
+self.stopwords
+```
+
+**`ChiSquareCounts.mapper(self, _, line)`**
+
+Reads one JSON review line and emits count records.
+
+Input key/value:
+
+```text
+key: ignored
+value: one JSON review line
+```
+
+For each valid review:
+
+1. Parse JSON.
+2. Read `category`.
+3. Tokenize `reviewText`.
+4. Convert tokens to a set of unique terms.
+5. Emit:
+
+```text
+("TOTAL",) -> 1
+("CATEGORY", category) -> 1
+("TERM", term) -> 1
+("TERM_CATEGORY", term, category) -> 1
+```
+
+Malformed JSON lines are skipped.
+
+**`ChiSquareCounts.combiner(self, key, counts)`**
+
+Locally sums counts before shuffle:
+
+```text
+key -> sum(counts)
+```
+
+This reduces network traffic.
+
+**`ChiSquareCounts.reducer(self, key, counts)`**
+
+Globally sums counts:
+
+```text
+key -> total_count
+```
+
+The output is the full count table used by later jobs.
+
+**`ChiSquareCounts._tokenize(self, text)`**
+
+Applies preprocessing to review text:
+
+1. Return an empty list if text is missing.
+2. Split text using the assignment delimiters.
+3. Lowercase each token.
+4. Remove empty tokens.
+5. Remove one-character tokens.
+6. Remove stopwords.
+7. Return cleaned tokens.
+
+The mapper later converts this list to a set for document-frequency counting.
+
+### `src/chi_square_global_counts.py`
+
+This file contains the second MapReduce job, implemented by the `ChiSquareGlobalCounts` class.
+
+**`ChiSquareGlobalCounts.mapper(self, _, line)`**
+
+Reads one line from the Step 1 count table. It keeps only:
+
+```text
+("TOTAL",)
+("CATEGORY", category)
+```
+
+It discards:
+
+```text
+("TERM", term)
+("TERM_CATEGORY", term, category)
+```
+
+Input:
+
+```text
+MRJob JSON key/value line from chi_square_counts.py
+```
+
+Output:
+
+```text
+("TOTAL",) -> count
+("CATEGORY", category) -> count
+```
+
+**`ChiSquareGlobalCounts.combiner(self, key, counts)`**
+
+Sums partial global-count records.
+
+**`ChiSquareGlobalCounts.reducer(self, key, counts)`**
+
+Sums final global-count records. The resulting file is small and is passed as `--global-counts-file` to the scoring job.
+
+**`ChiSquareGlobalCounts._parse_mrjob_line(line)`**
+
+Parses an `mrjob` output line into:
+
+```text
+key, value
+```
+
+The line format is:
+
+```text
+<json_key>\t<json_value>
+```
+
+### `src/chi_square_top_terms.py`
+
+This file contains the main chi-square scoring job, implemented by the `ChiSquareTopTerms` class.
+
+**`ChiSquareTopTerms.configure_args(self)`**
+
+Defines command-line parameters:
+
+- `--global-counts-file`: side file containing total review count and category counts.
+- `--top-n`: number of terms to keep per category. Default is `75`.
+- `--score-reducers`: reducers used for chi-square scoring and local pruning. Default is `24`.
+- `--merge-reducers`: reducers used to merge local top candidates. Default is `4`.
+
+**`ChiSquareTopTerms.steps(self)`**
+
+Defines two MapReduce steps.
+
+Step 1 groups count records by term, computes chi-square scores, and emits only local top candidates per category.
+
+Step 2 groups candidates by category and keeps the final top `N` terms.
+
+**`ChiSquareTopTerms.mapper_group_counts_by_term(self, _, line)`**
+
+Reads the full count table from Step 1.
+
+It ignores global count records because those are loaded from the side file. It emits term-related records grouped by term:
+
+```text
+term -> ("TERM", term_count)
+term -> ("TERM_CATEGORY", category, term_category_count)
+```
+
+This ensures one reducer sees all category-specific counts for one term.
+
+**`ChiSquareTopTerms.reducer_score_init(self)`**
+
+Loads the small global-count side file into memory:
+
+```text
+self.total_reviews
+self.category_counts
+```
+
+It also initializes:
+
+```text
+self.local_top_by_category
+```
+
+This dictionary stores one min-heap per category for local top-75 pruning.
+
+**`ChiSquareTopTerms.reducer_score_term(self, term, rows)`**
+
+Receives all counts for one term.
+
+It reconstructs:
+
+```text
+term_count
+term_category_counts
+```
+
+For every category, it computes:
+
+```text
+A = number of reviews in category containing term
+B = number of reviews outside category containing term
+C = number of reviews in category not containing term
+D = number of reviews outside category not containing term
+```
+
+Then it computes:
 
 ```text
 chi_square = N * (A * D - B * C)^2
              / ((A + B) * (C + D) * (A + C) * (B + D))
 ```
 
-For efficiency, each scoring reducer keeps a local top-75 heap per category and emits only local top candidates. A second reducer step merges those candidates and keeps the final top 75 terms per category.
+Instead of emitting every score, it updates the local heap for that category. Only the best local candidates are kept.
+
+**`ChiSquareTopTerms.reducer_score_final(self)`**
+
+Runs once after a scoring reducer has processed all assigned terms. It emits the local top candidates:
 
 ```text
-src/format_output.py
+category -> candidate_row
 ```
 
-Final MapReduce job. Converts the top-75 output into the exact required `output.txt` format:
+This is the main efficiency improvement. It avoids shuffling all term/category chi-square values.
+
+**`ChiSquareTopTerms.reducer_keep_top_terms(self, category, rows)`**
+
+Receives local top candidates for one category. It keeps the final top `N` rows by chi-square score and emits:
 
 ```text
-<category> term_1:chi_square term_2:chi_square ... term_75:chi_square
+category -> {
+  "term": term,
+  "chi_square": score,
+  "A": A,
+  "B": B,
+  "C": C,
+  "D": D,
+  "term_count": term_count,
+  "category_count": category_count,
+  "rank": rank
+}
 ```
 
-The final line is the merged dictionary.
+**`ChiSquareTopTerms._parse_mrjob_line(line)`**
+
+Parses one `mrjob` output line:
 
 ```text
-src/run_all_jobs.sh
+<json_key>\t<json_value>
 ```
 
-Runner script that executes all jobs in the correct order.
+**`ChiSquareTopTerms._iter_count_file(path)`**
 
-Arguments:
+Iterates over the global-count side file and yields parsed key/value pairs.
+
+### `src/format_output.py`
+
+This file contains the final formatting job, implemented by the `FormatOutput` class.
+
+**`FormatOutput.OUTPUT_PROTOCOL`**
+
+Uses raw text output so the final file contains plain assignment lines rather than JSON key/value pairs.
+
+**`FormatOutput.JOBCONF`**
+
+Forces one reducer. The final input is small, and a single reducer guarantees global output ordering:
+
+1. categories alphabetically,
+2. merged dictionary last.
+
+**`FormatOutput.mapper(self, _, line)`**
+
+Reads selected top-75 rows from `chi_square_top_terms.py`.
+
+For each selected row, it emits:
 
 ```text
+"ALL" -> ("CATEGORY", category, row)
+"ALL" -> ("MERGED", term)
+```
+
+Using one key sends all formatting data to one reducer.
+
+**`FormatOutput.reducer(self, _output_key, rows)`**
+
+Builds:
+
+```text
+rows_by_category
+merged_terms
+```
+
+Then it writes:
+
+1. one alphabetically sorted line per category,
+2. one final merged dictionary line.
+
+Category terms are ordered by their rank from the previous job.
+
+### `src/run_all_jobs.sh`
+
+Shell script that runs the full pipeline in the correct order.
+
+Usage:
+
+```bash
 bash src/run_all_jobs.sh <input_jsonl> <stopwords_file> <output_file>
 ```
 
-Defaults:
+Example:
+
+```bash
+bash src/run_all_jobs.sh \
+  hdfs:///dic_shared/amazon-reviews/full/reviews_devset.json \
+  stopwords.txt \
+  output.txt
+```
+
+The script runs:
 
 ```text
-input_jsonl=reviews_devset.json
-stopwords_file=stopwords.txt
-output_file=output.txt
+1. src/chi_square_counts.py
+2. src/chi_square_global_counts.py
+3. src/chi_square_top_terms.py
+4. src/format_output.py
 ```
 
 Important environment variables:
 
 ```text
 RUNNER=local|hadoop
-HADOOP_STREAMING_JAR=/path/to/hadoop-streaming.jar
+HADOOP_STREAMING_JAR=/usr/lib/hadoop/tools/lib/hadoop-streaming-3.3.6.jar
 WORK_DIR=hdfs:///user/$USER/dic2026_assignment1_work
 TOP_N=75
 COUNT_REDUCERS=48
 SCORE_REDUCERS=48
 TOP_MERGE_REDUCERS=8
+PYTHON=python3
 ```
+
+Intermediate outputs are written to `WORK_DIR`. The small global-count side file is written locally under `outputs/assignment1/global_counts.tsv`.
 
 ## Run On TU Wien Hadoop Devset
 
@@ -141,3 +491,44 @@ bash src/run_all_jobs.sh \
 ```
 
 The required final result is the `output.txt` generated from the full dataset.
+
+## Validate Output
+
+Check that the output has 22 category lines plus one merged dictionary line:
+
+```bash
+wc -l output.txt
+```
+
+Expected:
+
+```text
+23 output.txt
+```
+
+Check that every category line has exactly 75 selected terms:
+
+```bash
+awk 'NR<23 {print NF-1}' output.txt | sort -nu
+```
+
+Expected:
+
+```text
+75
+```
+
+Check that the merged dictionary is non-empty:
+
+```bash
+tail -n 1 output.txt | wc -w
+```
+
+## Create Submission Zip
+
+After adding `output.txt` and `report.pdf`, create the final zip:
+
+```bash
+zip -r <groupID>_DIC2026_Assignment_1.zip output.txt report.pdf src README.md \
+  -x 'src/**/__pycache__/*' 'src/**/*.pyc'
+```
