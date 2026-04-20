@@ -58,7 +58,7 @@ On the cluster, the working directory only needs:
 
 ```text
 README.md
-stopwords.txt
+src/stopwords.txt
 src/
 ```
 
@@ -117,7 +117,7 @@ Loads the stopword file into a Python `set`. A set is used so stopword lookup is
 Input:
 
 ```text
-stopwords.txt
+src/stopwords.txt
 ```
 
 Output:
@@ -422,7 +422,7 @@ Example:
 ```bash
 bash src/run_all_jobs.sh \
   hdfs:///dic_shared/amazon-reviews/full/reviews_devset.json \
-  stopwords.txt \
+  src/stopwords.txt \
   output.txt
 ```
 
@@ -463,7 +463,7 @@ SCORE_REDUCERS=24 \
 TOP_MERGE_REDUCERS=4 \
 bash src/run_all_jobs.sh \
   hdfs:///dic_shared/amazon-reviews/full/reviews_devset.json \
-  stopwords.txt \
+  src/stopwords.txt \
   output.txt
 ```
 
@@ -486,7 +486,7 @@ SCORE_REDUCERS=48 \
 TOP_MERGE_REDUCERS=8 \
 bash src/run_all_jobs.sh \
   hdfs:///dic_shared/amazon-reviews/full/reviewscombined.json \
-  stopwords.txt \
+  src/stopwords.txt \
   output.txt ; } 2>&1 | tee full_run.log
 ```
 
