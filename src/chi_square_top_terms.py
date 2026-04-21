@@ -163,6 +163,9 @@ class ChiSquareTopTerms(MRJob):
                 if line.strip():
                     yield cls.parse_input(line)
 
+    """Again a main method where we define the steps of the job, but this time we have two steps.
+    The first step computes the chi-square scores and keeps the top terms per category locally in each reducer, 
+    and the second step merges those local top terms to get the final top 75 per category."""
     def steps(self):
         return [
             MRStep(
