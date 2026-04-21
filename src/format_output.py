@@ -21,6 +21,7 @@ from mrjob.protocol import RawValueProtocol
 class FormatOutput(MRJob):
     """Final job: produce category lines and the merged dictionary line."""
 
+    """We use one reducer here to ensure the final output is globally ordered and to avoid post-processing."""
     OUTPUT_PROTOCOL = RawValueProtocol
     JOBCONF = {
         "mapreduce.job.reduces": "1",
@@ -39,11 +40,11 @@ class FormatOutput(MRJob):
         if not term:
             return
 
-        # The top-75 input is small. Sending it to one reducer keeps the final
-        # assignment output globally ordered and avoids post-processing.
         yield "ALL", ("CATEGORY", category, row)
         yield "ALL", ("MERGED", term)
 
+    """This reducer collects all the terms for each category and the merged dictionary terms, sorts them, and formats the output as required
+    in the assignment description - one line per category and top 75 terms, and finally one line with the merged dictionary terms."""
     def reducer(self, _output_key: str, rows):
         rows_by_category: dict[str, list[dict]] = {}
         merged_terms: set[str] = set()

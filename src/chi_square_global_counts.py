@@ -21,8 +21,16 @@ from mrjob.job import MRJob
 class ChiSquareGlobalCounts(MRJob):
     """Filter the full count table down to total and category counts."""
 
+    """Function to process the input, which is the output of job1 - chi_square_counts.py.
+    Transforms the input lines into key-value pairs for the mapper to use."""
+    def parse_input(line: str):
+        key_text, value_text = line.rstrip("\n").split("\t", 1)
+        return json.loads(key_text), json.loads(value_text)
+
+    """This mapper method just reads the output produced by the previous job and yields only the relevant counts. 
+    The input is expected to be in the format of key-value pairs, where the key is a tuple indicating the count type and the value is the count itself."""
     def mapper(self, _, line: str):
-        key, value = self._parse_mrjob_line(line)
+        key, value = self.parse_input(line)
         if not key:
             return
 
@@ -36,12 +44,6 @@ class ChiSquareGlobalCounts(MRJob):
 
     def reducer(self, key, counts):
         yield key, sum(counts)
-
-    @staticmethod
-    def _parse_mrjob_line(line: str):
-        key_text, value_text = line.rstrip("\n").split("\t", 1)
-        return json.loads(key_text), json.loads(value_text)
-
 
 if __name__ == "__main__":
     ChiSquareGlobalCounts.run()

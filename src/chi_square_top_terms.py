@@ -16,6 +16,7 @@ from pathlib import Path
 from mrjob.job import MRJob
 from mrjob.step import MRStep
 
+TOP_N = 75
 
 class ChiSquareTopTerms(MRJob):
     """Second MapReduce job: score every term/category pair and keep top N."""
@@ -26,12 +27,6 @@ class ChiSquareTopTerms(MRJob):
             "--global-counts-file",
             required=True,
             help="Output file produced by src/chi_square_global_counts.py.",
-        )
-        self.add_passthru_arg(
-            "--top-n",
-            type=int,
-            default=75,
-            help="Number of highest chi-square terms to keep per category.",
         )
         self.add_passthru_arg(
             "--score-reducers",
@@ -46,29 +41,15 @@ class ChiSquareTopTerms(MRJob):
             help="Number of reducers for merging local top-term candidates.",
         )
 
-    def steps(self):
-        return [
-            MRStep(
-                mapper=self.mapper_group_counts_by_term,
-                reducer_init=self.reducer_score_init,
-                reducer=self.reducer_score_term,
-                reducer_final=self.reducer_score_final,
-                jobconf={
-                    "mapreduce.job.reduces": str(self.options.score_reducers),
-                    "mapred.reduce.tasks": str(self.options.score_reducers),
-                },
-            ),
-            MRStep(
-                reducer=self.reducer_keep_top_terms,
-                jobconf={
-                    "mapreduce.job.reduces": str(self.options.merge_reducers),
-                    "mapred.reduce.tasks": str(self.options.merge_reducers),
-                },
-            ),
-        ]
+    """Function to process the input, which is the output of job1 - chi_square_counts.py.
+    Transforms the input lines into key-value pairs for the mapper to use."""
+    def parse_input(self, line: str):
+        key_text, value_text = line.rstrip("\n").split("\t", 1)
+        return json.loads(key_text), json.loads(value_text)
 
+    """This mapper method groups the counts by term, yielding the term as the key and a tuple indicating the count type and value as the value."""
     def mapper_group_counts_by_term(self, _, line: str):
-        key, value = self._parse_mrjob_line(line)
+        key, value = self.parse_input(line)
         if not key:
             return
 
@@ -78,7 +59,10 @@ class ChiSquareTopTerms(MRJob):
         elif count_type == "TERM_CATEGORY":
             yield key[1], ("TERM_CATEGORY", key[2], int(value))
 
-    def reducer_score_init(self) -> None:
+    """This reducer initialization loads the global counts from the provided file and prepares data structures for scoring.
+    It reads the total number of reviews and the count of reviews per category, which are necessary for computing the chi-square scores. 
+    It also initializes a heap to keep the top terms per category."""
+    def reducer_score_init(self):
         self.total_reviews = 0
         self.category_counts: dict[str, int] = {}
 
@@ -98,6 +82,8 @@ class ChiSquareTopTerms(MRJob):
             category: [] for category in self.category_counts
         }
 
+    """This reducer method computes the chi-square score (according to the formula in the slides) for each term/category pair and stores them in a heap.
+    This allows for us to efficiently get the top 75 terms per category without additional memory and sorting."""
     def reducer_score_term(self, term: str, rows):
         term_count = 0
         term_category_counts: dict[str, int] = {}
@@ -145,19 +131,22 @@ class ChiSquareTopTerms(MRJob):
             }
             heap = self.local_top_by_category[category]
             candidate = (chi_square, term, row)
-            if len(heap) < self.options.top_n:
+            if len(heap) < TOP_N:
                 heapq.heappush(heap, candidate)
             elif candidate > heap[0]:
                 heapq.heapreplace(heap, candidate)
 
+    """This method is called on the final heaps per category and yields the top terms for each category."""
     def reducer_score_final(self):
         for category, heap in self.local_top_by_category.items():
-            for _chi_square, _term, row in heap:
+            # shape of heap - List[Tuple[chi_square_score, term, row_dict]]. 
+            for _, _, row in heap:
                 yield category, row
 
+    """This method selects the final top 75 terms per category from the outputs of the previous reducer."""
     def reducer_keep_top_terms(self, category: str, rows):
         top_rows = heapq.nlargest(
-            self.options.top_n,
+            TOP_N,
             rows,
             key=lambda row: (float(row["chi_square"]), row["term"]),
         )
@@ -166,17 +155,34 @@ class ChiSquareTopTerms(MRJob):
             row["rank"] = rank
             yield category, row
 
-    @staticmethod
-    def _parse_mrjob_line(line: str):
-        key_text, value_text = line.rstrip("\n").split("\t", 1)
-        return json.loads(key_text), json.loads(value_text)
-
+    """Helper method to read the global counts file and yield key-value pairs for the reducer initialization step."""
     @classmethod
     def _iter_count_file(cls, path: str):
         with Path(path).open(encoding="utf-8") as handle:
             for line in handle:
                 if line.strip():
-                    yield cls._parse_mrjob_line(line)
+                    yield cls.parse_input(line)
+
+    def steps(self):
+        return [
+            MRStep(
+                mapper = self.mapper_group_counts_by_term,
+                reducer_init = self.reducer_score_init,
+                reducer = self.reducer_score_term,
+                reducer_final = self.reducer_score_final,
+                jobconf = {
+                    "mapreduce.job.reduces": str(self.options.score_reducers),
+                    "mapred.reduce.tasks": str(self.options.score_reducers),
+                },
+            ),
+            MRStep(
+                reducer = self.reducer_keep_top_terms,
+                jobconf = {
+                    "mapreduce.job.reduces": str(self.options.merge_reducers),
+                    "mapred.reduce.tasks": str(self.options.merge_reducers),
+                },
+            ),
+        ]
 
 
 if __name__ == "__main__":
