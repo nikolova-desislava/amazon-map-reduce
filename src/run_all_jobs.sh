@@ -4,17 +4,19 @@ set -euo pipefail
 INPUT_JSONL="${1:-reviews_devset.json}"
 STOPWORDS="${2:-stopwords.txt}"
 OUTPUT_FILE="${3:-output.txt}"
-TOP_N="${TOP_N:-75}"
-RUNNER="${RUNNER:-local}"
+# TOP_N="${TOP_N:-75}" # Not needed anymore
+# RUNNER="${RUNNER:-local}" # Maybe hardode only to hadoop
+RUNNER="hadoop"
 COUNT_REDUCERS="${COUNT_REDUCERS:-24}"
 SCORE_REDUCERS="${SCORE_REDUCERS:-24}"
 TOP_MERGE_REDUCERS="${TOP_MERGE_REDUCERS:-4}"
 
-if [[ "$RUNNER" == "hadoop" ]]; then
-  WORK_DIR="${WORK_DIR:-hdfs:///user/${USER}/dic2026_assignment1_work}"
-else
-  WORK_DIR="${WORK_DIR:-outputs/assignment1}"
-fi
+# if [[ "$RUNNER" == "hadoop" ]]; then
+#   WORK_DIR="${WORK_DIR:-hdfs:///user/${USER}/dic2026_assignment1_work}"
+# else
+#   WORK_DIR="${WORK_DIR:-outputs/assignment1}"
+# fi
+WORK_DIR="${WORK_DIR:-hdfs:///user/${USER}/dic2026_assignment1_work}"
 LOCAL_WORK_DIR="${LOCAL_WORK_DIR:-outputs/assignment1}"
 
 PYTHON_BIN="${PYTHON:-}"
@@ -43,6 +45,8 @@ else
   rm -rf "$COUNTS_DIR" "$TOP_TERMS_DIR"
 fi
 
+TOTAL_START=$(date +%s)
+
 "$PYTHON_BIN" src/chi_square_counts.py \
   --stopwords "$STOPWORDS" \
   --num-reducers "$COUNT_REDUCERS" \
@@ -58,7 +62,6 @@ fi
 
 "$PYTHON_BIN" src/chi_square_top_terms.py \
   --global-counts-file "$GLOBAL_COUNTS_FILE" \
-  --top-n "$TOP_N" \
   --score-reducers "$SCORE_REDUCERS" \
   --merge-reducers "$TOP_MERGE_REDUCERS" \
   "${RUNNER_ARGS[@]}" \
@@ -73,3 +76,6 @@ fi
 
 echo "Wrote $OUTPUT_FILE"
 echo "Intermediate files are in $WORK_DIR"
+TOTAL_END=$(date +%s)
+TOTAL_SECONDS=$((TOTAL_END - TOTAL_START))
+echo "Total time: $((TOTAL_SECONDS / 60)) minutes and $((TOTAL_SECONDS % 60)) seconds"
