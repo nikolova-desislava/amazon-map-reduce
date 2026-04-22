@@ -251,9 +251,6 @@ This file contains the main chi-square scoring job, implemented by the `ChiSquar
 Defines command-line parameters:
 
 - `--global-counts-file`: side file containing total review count and category counts.
-- `--top-n`: number of terms to keep per category. Default is `75`.
-- `--score-reducers`: reducers used for chi-square scoring and local pruning. Default is `24`.
-- `--merge-reducers`: reducers used to merge local top candidates. Default is `4`.
 
 **`ChiSquareTopTerms.steps(self)`**
 
@@ -441,8 +438,6 @@ RUNNER=local|hadoop
 HADOOP_STREAMING_JAR=/usr/lib/hadoop/tools/lib/hadoop-streaming-3.3.6.jar
 WORK_DIR=hdfs:///user/$USER/dic2026_assignment1_work
 TOP_N=75
-SCORE_REDUCERS=48
-TOP_MERGE_REDUCERS=8
 PYTHON=python3
 ```
 
@@ -456,8 +451,6 @@ From the project directory on the cluster:
 RUNNER=hadoop \
 HADOOP_STREAMING_JAR=/usr/lib/hadoop/tools/lib/hadoop-streaming-3.3.6.jar \
 WORK_DIR=hdfs:///user/$USER/dic2026_assignment1_dev_work \
-SCORE_REDUCERS=24 \
-TOP_MERGE_REDUCERS=4 \
 bash src/run_all_jobs.sh \
   hdfs:///dic_shared/amazon-reviews/full/reviews_devset.json \
   src/stopwords.txt \
@@ -478,8 +471,6 @@ Run with timing:
 { time RUNNER=hadoop \
 HADOOP_STREAMING_JAR=/usr/lib/hadoop/tools/lib/hadoop-streaming-3.3.6.jar \
 WORK_DIR=hdfs:///user/$USER/dic2026_assignment1_full_work \
-SCORE_REDUCERS=48 \
-TOP_MERGE_REDUCERS=8 \
 bash src/run_all_jobs.sh \
   hdfs:///dic_shared/amazon-reviews/full/reviewscombined.json \
   src/stopwords.txt \

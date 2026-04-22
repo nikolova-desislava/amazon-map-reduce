@@ -27,16 +27,6 @@ class ChiSquareTopTerms(MRJob):
             "--global-counts-file",
             required=True
         )
-        self.add_passthru_arg(
-            "--score-reducers",
-            type=int,
-            default=24
-        )
-        self.add_passthru_arg(
-            "--merge-reducers",
-            type=int,
-            default=4,
-        )
 
     def parse_input(self, line: str):
         key_text, value_text = line.rstrip("\n").split("\t", 1)
@@ -168,15 +158,15 @@ class ChiSquareTopTerms(MRJob):
                 reducer = self.reducer_score_term,
                 reducer_final = self.reducer_score_final,
                 jobconf = {
-                    "mapreduce.job.reduces": str(self.options.score_reducers),
-                    "mapred.reduce.tasks": str(self.options.score_reducers),
+                    "mapreduce.job.reduces": str(24),
+                    "mapred.reduce.tasks": str(24),
                 },
             ),
             MRStep(
                 reducer = self.reducer_keep_top_terms,
                 jobconf = {
-                    "mapreduce.job.reduces": str(self.options.merge_reducers),
-                    "mapred.reduce.tasks": str(self.options.merge_reducers),
+                    "mapreduce.job.reduces": str(4),
+                    "mapred.reduce.tasks": str(4),
                 },
             ),
         ]

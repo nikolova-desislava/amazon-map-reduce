@@ -5,8 +5,6 @@ INPUT_JSONL="${1:-reviews_devset.json}"
 STOPWORDS="${2:-stopwords.txt}"
 OUTPUT_FILE="${3:-output.txt}"
 RUNNER="${RUNNER:-local}"
-SCORE_REDUCERS="${SCORE_REDUCERS:-24}"
-TOP_MERGE_REDUCERS="${TOP_MERGE_REDUCERS:-4}"
 HADOOP_STREAMING_JAR="${HADOOP_STREAMING_JAR:-/usr/lib/hadoop/tools/lib/hadoop-streaming-3.3.6.jar}"
 
 if [[ "$RUNNER" == "hadoop" ]]; then
@@ -58,8 +56,6 @@ TOTAL_START=$(date +%s)
 
 "$PYTHON_BIN" src/chi_square_top_terms.py \
   --global-counts-file "$GLOBAL_COUNTS_FILE" \
-  --score-reducers "$SCORE_REDUCERS" \
-  --merge-reducers "$TOP_MERGE_REDUCERS" \
   "${RUNNER_ARGS[@]}" \
   "$COUNTS_DIR" \
   --output-dir "$TOP_TERMS_DIR" \
