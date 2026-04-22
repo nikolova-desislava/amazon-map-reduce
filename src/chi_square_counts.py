@@ -29,17 +29,19 @@ class ChiSquareCounts(MRJob):
     """First MapReduce job: emit and sum the counts needed by chi-square."""
 
     def configure_args(self):
-        """Register the stopword side file required by the mappers."""
+        """Configure command-line arguments for the MapReduce job. We add a required argument for the path to the stopwords file, 
+        which will allow dynamic passing of the stopwords.txt file."""
         super().configure_args()
         self.add_file_arg("--stopwords", required=True)
 
     def mapper_init(self):
-        """Load the stopword list once per mapper process."""
+        """Before processing any of the reviews, we read and store the stopwords in the mapper initialization step.
+        This  method is used to efficiently load the stopwords into memory for use during the mapping phase."""
         with open(self.options.stopwords, encoding="utf-8") as handle:
             self.stopwords = {line.strip().lower() for line in handle if line.strip()}
 
     def mapper(self, _, line: str):
-        """Emit document-frequency count records for one review.
+        """For each review, emit the document-frequency count records.
 
         Args:
             _: Unused input key provided by Hadoop Streaming.
@@ -66,7 +68,7 @@ class ChiSquareCounts(MRJob):
             yield ("TERM_CATEGORY", term, category), 1
 
     def combiner(self, key, counts):
-        """Sum partial counts locally before the shuffle phase.
+        """Before the shuffle phase, sum partial counts locally.
 
         Args:
             key: Count-table key emitted by the mapper.
@@ -78,7 +80,7 @@ class ChiSquareCounts(MRJob):
         yield key, sum(counts)
 
     def reducer(self, key, counts):
-        """Produce the final aggregated count for one key.
+        """After shuffle and sort, compute the final count for one key.
 
         Args:
             key: Count-table key emitted by the mapper.
@@ -90,7 +92,14 @@ class ChiSquareCounts(MRJob):
         yield key, sum(counts)
 
     def tokenize(self, text: str | None):
-        """Split review text into normalized unigrams.
+        """Convert review text into normalized unigram tokens.
+
+        The preprocessing follows the assignment requirements:
+
+        1. If the text is missing, return an empty list.
+        2. Split the text using whitespace, digits, and the required delimiter characters.
+        3. Convert every token to lowercase and remove all one-character tokens.
+        4. Remove all stopwords.
 
         Args:
             text: Raw review text or ``None``.
@@ -111,7 +120,14 @@ class ChiSquareCounts(MRJob):
         return tokens
 
     def steps(self):
-        """Define the count-aggregation pipeline.
+        """Define the single MapReduce step used for counting.
+
+        The step works as follows:
+
+        1. `mapper_init` loads the stopword file once per mapper.
+        2. `mapper` emits the count records needed for chi-square.
+        3. `combiner` reduces local duplicates before the shuffle.
+        4. `reducer` aggregates the final global counts.
 
         Returns:
             list[MRStep]: A single MapReduce step with mapper, combiner, and
