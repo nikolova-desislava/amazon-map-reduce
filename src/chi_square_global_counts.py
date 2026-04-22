@@ -25,7 +25,7 @@ class ChiSquareGlobalCounts(MRJob):
         """Parse one mrjob JSON output line.
 
         Args:
-            line: One tab-separated JSON key/value line.
+            line: One JSON key/value line.
 
         Returns:
             tuple[list | tuple, int]: Parsed key and value from the count table.
@@ -38,10 +38,10 @@ class ChiSquareGlobalCounts(MRJob):
 
         Args:
             _: Unused input key provided by Hadoop Streaming.
-            line: One JSON key/value line produced by ``chi_square_counts.py``.
+            line: One JSON key/value line produced by chi_square_counts.py.
 
         Yields:
-            tuple[tuple[str, ...], int]: The ``TOTAL`` and ``CATEGORY`` rows
+            tuple[tuple[str, ...], int]: The TOTAL and CATEGORY rows
             needed by the chi-square reducers.
         """
         key, value = self.parse_input(line)
