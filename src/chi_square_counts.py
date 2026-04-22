@@ -28,22 +28,28 @@ TOKEN_SPLIT_RE = re.compile(TOKEN_DELIMITER_PATTERN)
 class ChiSquareCounts(MRJob):
     """First MapReduce job: emit and sum the counts needed by chi-square."""
 
-    """Configure command-line arguments for the MapReduce job. We add a required argument for the path to the stopwords file, 
-    which will allow dynamic passing of the stopwords.txt file."""
     def configure_args(self):
+        """Register the stopword side file required by the mappers."""
         super().configure_args()
-        self.add_file_arg(
-            "--stopwords",
-            required=True
-        )
+        self.add_file_arg("--stopwords", required=True)
 
-    """Before processing any of the reviews, we read and store the stopwords in the mapper initialization step.
-    This  method is used to efficiently load the stopwords into memory for use during the mapping phase."""
     def mapper_init(self):
+        """Load the stopword list once per mapper process."""
         with open(self.options.stopwords, encoding="utf-8") as handle:
             self.stopwords = {line.strip().lower() for line in handle if line.strip()}
 
     def mapper(self, _, line: str):
+        """Emit document-frequency count records for one review.
+
+        Args:
+            _: Unused input key provided by Hadoop Streaming.
+            line: One JSON-encoded review record.
+
+        Yields:
+            tuple[tuple[str, ...], int]: Count records for the total review
+            count, category count, term document frequency, and
+            term-category document frequency.
+        """
         try:
             review = json.loads(line)
         except json.JSONDecodeError:
@@ -60,14 +66,39 @@ class ChiSquareCounts(MRJob):
             yield ("TERM_CATEGORY", term, category), 1
 
     def combiner(self, key, counts):
+        """Sum partial counts locally before the shuffle phase.
+
+        Args:
+            key: Count-table key emitted by the mapper.
+            counts: Partial counts associated with ``key``.
+
+        Yields:
+            tuple[tuple[str, ...], int]: The partially aggregated count.
+        """
         yield key, sum(counts)
 
     def reducer(self, key, counts):
+        """Produce the final aggregated count for one key.
+
+        Args:
+            key: Count-table key emitted by the mapper.
+            counts: All counts associated with ``key`` after shuffle/sort.
+
+        Yields:
+            tuple[tuple[str, ...], int]: The final count for ``key``.
+        """
         yield key, sum(counts)
 
-    """Tokenize text into a list of normalized terms, excluding stopwords. Tokens are split based on the assignment requirements.
-    The method returns a list of the resulting tokens."""
     def tokenize(self, text: str | None):
+        """Split review text into normalized unigrams.
+
+        Args:
+            text: Raw review text or ``None``.
+
+        Returns:
+            list[str]: Lowercased tokens with delimiters, single-character
+            terms, and stopwords removed.
+        """
         if not text:
             return []
 
@@ -77,17 +108,22 @@ class ChiSquareCounts(MRJob):
             if len(token) <= 1 or token in self.stopwords:
                 continue
             tokens.append(token)
-        return tokens  
+        return tokens
 
-    """Main method where we define the steps of the MapReduce job. In this case, we have a single step only."""
     def steps(self):
+        """Define the count-aggregation pipeline.
+
+        Returns:
+            list[MRStep]: A single MapReduce step with mapper, combiner, and
+            reducer configured.
+        """
         return [
             MRStep(
-                mapper_init = self.mapper_init,
-                mapper = self.mapper,
-                combiner = self.combiner,
-                reducer = self.reducer,
-                jobconf = {
+                mapper_init=self.mapper_init,
+                mapper=self.mapper,
+                combiner=self.combiner,
+                reducer=self.reducer,
+                jobconf={
                     "mapreduce.job.reduces": str(24),
                     "mapred.reduce.tasks": str(24),
                 },

@@ -4,6 +4,51 @@ This project implements chi-square based unigram feature selection for the Amazo
 
 The implementation uses Python `mrjob` and is intended to run on the TU Wien Hadoop cluster. The input dataset is read from HDFS; the stopword file is passed as a local file and shipped to mapper tasks by `mrjob`.
 
+## MapReduce Execution Model
+
+This project is implemented with the `mrjob` framework. Every job class inherits
+from `MRJob`, and every multi-phase job defines one or more `MRStep` objects.
+The framework turns the Python methods into Hadoop Streaming commands.
+
+The important framework classes and concepts used in this repository are:
+
+- `MRJob`: base class for one MapReduce job. It provides argument parsing,
+  Hadoop/local runner integration, and the standard mapper/combiner/reducer
+  method hooks.
+- `MRStep`: describes one MapReduce phase inside a job. Each step can define a
+  mapper, combiner, reducer, reducer initialization, and reducer finalization.
+- `RawValueProtocol`: used only in `format_output.py` so that the final output is
+  written as plain text lines rather than JSON key/value pairs.
+
+The logical MapReduce pipeline for each step is:
+
+1. `map`: emits intermediate `<k,v>` pairs.
+2. `combine` (optional): performs local aggregation on one mapper node before
+   data is sent over the network.
+3. `partition`: Hadoop decides which reducer receives each key. This repository
+   does not implement a custom partitioner, so the default Hadoop hash
+   partitioner is used. All identical keys therefore go to the same reducer.
+4. `sort/shuffle`: Hadoop groups records by key and sorts keys before reducer
+   execution. In this project, this is relied on to ensure that one reducer sees
+   all values for the same count key, term, or category.
+5. `reduce`: consumes one key and an iterator of all values belonging to that
+   key and emits output `<k,v>` pairs for the next stage or final output.
+
+The standard method signatures used throughout the code are:
+
+- `mapper(self, input_key, input_value)`: receives one input record.
+- `combiner(self, key, values)`: receives one intermediate key and an iterator
+  over values emitted by the mapper on the same machine.
+- `reducer(self, key, values)`: receives one grouped key and an iterator over
+  all values for that key after shuffle/sort.
+- `reducer_init(self)`: runs once before any reducer calls in that reducer
+  process.
+- `reducer_final(self)`: runs once after all reducer calls in that reducer
+  process.
+
+In Hadoop Streaming, the mapper input key is usually ignored in this project,
+which is why many method signatures use `_` for the first argument.
+
 ## Pipeline
 
 The complete pipeline has four MapReduce stages.
@@ -92,13 +137,25 @@ Define the assignment tokenizer. The delimiter set includes whitespace, tabs, ne
 
 **`ChiSquareCounts.configure_args(self)`**
 
-Defines command-line parameters:
+Signature:
+
+```text
+configure_args(self)
+```
+
+Defines the command-line parameters for the job:
 
 - `--stopwords`: path to the stopword file. Required.
 
 `mrjob` uploads the stopword file to Hadoop workers automatically because it is registered with `add_file_arg`.
 
 **`ChiSquareCounts.steps(self)`**
+
+Signature:
+
+```text
+steps(self) -> list[MRStep]
+```
 
 Defines the single MapReduce step:
 
@@ -109,7 +166,21 @@ Defines the single MapReduce step:
 
 The step uses a fixed Hadoop reducer count of `24`.
 
+Map/Combine/Partition/Sort/Reduce behavior in this step:
+
+- `map`: emits count records for totals, categories, terms, and term-category pairs.
+- `combine`: sums duplicate count records locally on each mapper node.
+- `partition`: default hash partitioning sends all identical count keys to the same reducer.
+- `sort/shuffle`: Hadoop groups equal tuple keys such as `("TERM", "great")`.
+- `reduce`: produces the final global count table.
+
 **`ChiSquareCounts.mapper_init(self)`**
+
+Signature:
+
+```text
+mapper_init(self)
+```
 
 Loads the stopword file into a Python `set`. A set is used so stopword lookup is constant time.
 
@@ -126,6 +197,12 @@ self.stopwords
 ```
 
 **`ChiSquareCounts.mapper(self, _, line)`**
+
+Signature:
+
+```text
+mapper(self, _, line: str)
+```
 
 Reads one JSON review line and emits count records.
 
@@ -155,6 +232,12 @@ Malformed JSON lines are skipped.
 
 **`ChiSquareCounts.combiner(self, key, counts)`**
 
+Signature:
+
+```text
+combiner(self, key, counts)
+```
+
 Locally sums counts before shuffle:
 
 ```text
@@ -165,6 +248,12 @@ This reduces network traffic.
 
 **`ChiSquareCounts.reducer(self, key, counts)`**
 
+Signature:
+
+```text
+reducer(self, key, counts)
+```
+
 Globally sums counts:
 
 ```text
@@ -173,7 +262,13 @@ key -> total_count
 
 The output is the full count table used by later jobs.
 
-**`ChiSquareCounts._tokenize(self, text)`**
+**`ChiSquareCounts.tokenize(self, text)`**
+
+Signature:
+
+```text
+tokenize(self, text: str | None) -> list[str]
+```
 
 Applies preprocessing to review text:
 
@@ -191,7 +286,30 @@ The mapper later converts this list to a set for document-frequency counting.
 
 This file contains the second MapReduce job, implemented by the `ChiSquareGlobalCounts` class.
 
+This job exists only to extract the global counts needed by the chi-square
+reducers. Its logic is intentionally simple.
+
+**`ChiSquareGlobalCounts.parse_input(self, line)`**
+
+Signature:
+
+```text
+parse_input(self, line: str) -> tuple[key, value]
+```
+
+Parses one `mrjob` output line of the form:
+
+```text
+<json_key>\t<json_value>
+```
+
 **`ChiSquareGlobalCounts.mapper(self, _, line)`**
+
+Signature:
+
+```text
+mapper(self, _, line: str)
+```
 
 Reads one line from the Step 1 count table. It keeps only:
 
@@ -220,27 +338,33 @@ Output:
 ("CATEGORY", category) -> count
 ```
 
+Map/Combine/Partition/Sort/Reduce behavior in this step:
+
+- `map`: filters the full count table down to global counts only.
+- `combine`: locally sums duplicate `TOTAL` and `CATEGORY` records.
+- `partition`: default hash partitioning sends all identical keys to the same reducer.
+- `sort/shuffle`: groups all values for `("TOTAL",)` together and all values for each `("CATEGORY", category)` together.
+- `reduce`: emits the final small side file used by the scoring job.
+
 **`ChiSquareGlobalCounts.combiner(self, key, counts)`**
+
+Signature:
+
+```text
+combiner(self, key, counts)
+```
 
 Sums partial global-count records.
 
 **`ChiSquareGlobalCounts.reducer(self, key, counts)`**
 
+Signature:
+
+```text
+reducer(self, key, counts)
+```
+
 Sums final global-count records. The resulting file is small and is passed as `--global-counts-file` to the scoring job.
-
-**`ChiSquareGlobalCounts._parse_mrjob_line(line)`**
-
-Parses an `mrjob` output line into:
-
-```text
-key, value
-```
-
-The line format is:
-
-```text
-<json_key>\t<json_value>
-```
 
 ### `src/chi_square_top_terms.py`
 
@@ -248,11 +372,23 @@ This file contains the main chi-square scoring job, implemented by the `ChiSquar
 
 **`ChiSquareTopTerms.configure_args(self)`**
 
+Signature:
+
+```text
+configure_args(self) -> None
+```
+
 Defines command-line parameters:
 
 - `--global-counts-file`: side file containing total review count and category counts.
 
 **`ChiSquareTopTerms.steps(self)`**
+
+Signature:
+
+```text
+steps(self) -> list[MRStep]
+```
 
 Defines two MapReduce steps.
 
@@ -260,7 +396,37 @@ Step 1 groups count records by term, computes chi-square scores, and emits only 
 
 Step 2 groups candidates by category and keeps the final top `N` terms.
 
+Step 1 framework behavior:
+
+- `map`: rewrites the count table so the key becomes the term.
+- `partition`: default hash partitioning ensures all records for the same term reach the same reducer.
+- `sort/shuffle`: Hadoop groups one term with all of its associated `TERM` and `TERM_CATEGORY` values.
+- `reduce`: computes chi-square scores and keeps only local top candidates.
+- `reducer_final`: emits the reducer-local heaps after all terms have been processed.
+
+Step 2 framework behavior:
+
+- `partition`: default hash partitioning ensures all local candidates for the same category reach the same reducer.
+- `sort/shuffle`: groups candidate rows by category.
+- `reduce`: selects the final top 75 terms for each category.
+
+**`ChiSquareTopTerms.parse_input(self, line)`**
+
+Signature:
+
+```text
+parse_input(self, line: str) -> tuple[key, value]
+```
+
+Parses one `mrjob` output line from the previous job.
+
 **`ChiSquareTopTerms.mapper_group_counts_by_term(self, _, line)`**
+
+Signature:
+
+```text
+mapper_group_counts_by_term(self, _, line: str)
+```
 
 Reads the full count table from Step 1.
 
@@ -274,6 +440,12 @@ term -> ("TERM_CATEGORY", category, term_category_count)
 This ensures one reducer sees all category-specific counts for one term.
 
 **`ChiSquareTopTerms.reducer_score_init(self)`**
+
+Signature:
+
+```text
+reducer_score_init(self)
+```
 
 Loads the small global-count side file into memory:
 
@@ -291,6 +463,12 @@ self.local_top_by_category
 This dictionary stores one min-heap per category for local top-75 pruning.
 
 **`ChiSquareTopTerms.reducer_score_term(self, term, rows)`**
+
+Signature:
+
+```text
+reducer_score_term(self, term: str, rows)
+```
 
 Receives all counts for one term.
 
@@ -321,6 +499,12 @@ Instead of emitting every score, it updates the local heap for that category. On
 
 **`ChiSquareTopTerms.reducer_score_final(self)`**
 
+Signature:
+
+```text
+reducer_score_final(self)
+```
+
 Runs once after a scoring reducer has processed all assigned terms. It emits the local top candidates:
 
 ```text
@@ -330,6 +514,12 @@ category -> candidate_row
 This is the main efficiency improvement. It avoids shuffling all term/category chi-square values.
 
 **`ChiSquareTopTerms.reducer_keep_top_terms(self, category, rows)`**
+
+Signature:
+
+```text
+reducer_keep_top_terms(self, category: str, rows)
+```
 
 Receives local top candidates for one category. It keeps the final top `N` rows by chi-square score and emits:
 
@@ -347,15 +537,13 @@ category -> {
 }
 ```
 
-**`ChiSquareTopTerms._parse_mrjob_line(line)`**
+**`ChiSquareTopTerms._iter_count_file(self, path)`**
 
-Parses one `mrjob` output line:
+Signature:
 
 ```text
-<json_key>\t<json_value>
+_iter_count_file(self, path: str)
 ```
-
-**`ChiSquareTopTerms._iter_count_file(path)`**
 
 Iterates over the global-count side file and yields parsed key/value pairs.
 
@@ -376,6 +564,12 @@ Forces one reducer. The final input is small, and a single reducer guarantees gl
 
 **`FormatOutput.mapper(self, _, line)`**
 
+Signature:
+
+```text
+mapper(self, _, line: str)
+```
+
 Reads selected top-75 rows from `chi_square_top_terms.py`.
 
 For each selected row, it emits:
@@ -387,7 +581,20 @@ For each selected row, it emits:
 
 Using one key sends all formatting data to one reducer.
 
+Map/Partition/Sort/Reduce behavior in this step:
+
+- `map`: converts each selected row into one category record and one merged-dictionary record.
+- `partition`: because every mapper output uses the key `"ALL"`, all records go to the same reducer.
+- `sort/shuffle`: Hadoop groups everything under the single key `"ALL"`.
+- `reduce`: performs the final deterministic formatting and ordering.
+
 **`FormatOutput.reducer(self, _output_key, rows)`**
+
+Signature:
+
+```text
+reducer(self, _output_key: str, rows)
+```
 
 Builds:
 

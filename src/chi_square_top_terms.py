@@ -18,22 +18,39 @@ from mrjob.step import MRStep
 
 TOP_N = 75
 
+
 class ChiSquareTopTerms(MRJob):
     """Second MapReduce job: score every term/category pair and keep top N."""
 
     def configure_args(self) -> None:
+        """Register the global-count side file required by reducers."""
         super().configure_args()
-        self.add_file_arg(
-            "--global-counts-file",
-            required=True
-        )
+        self.add_file_arg("--global-counts-file", required=True)
 
     def parse_input(self, line: str):
+        """Parse one mrjob JSON output line.
+
+        Args:
+            line: One tab-separated JSON key/value line.
+
+        Returns:
+            tuple[list | tuple, int | dict]: Parsed key and value from the
+            upstream job output.
+        """
         key_text, value_text = line.rstrip("\n").split("\t", 1)
         return json.loads(key_text), json.loads(value_text)
 
-    """This mapper method groups the counts by term, yielding the term as the key and a tuple indicating the count type and value as the value."""
     def mapper_group_counts_by_term(self, _, line: str):
+        """Regroup count-table rows so all records for a term share one key.
+
+        Args:
+            _: Unused input key provided by Hadoop Streaming.
+            line: One JSON key/value line from the count job.
+
+        Yields:
+            tuple[str, tuple]: Term-keyed rows that are sufficient to compute
+            chi-square scores in the reducer.
+        """
         key, value = self.parse_input(line)
         if not key:
             return
@@ -44,10 +61,8 @@ class ChiSquareTopTerms(MRJob):
         elif count_type == "TERM_CATEGORY":
             yield key[1], ("TERM_CATEGORY", key[2], int(value))
 
-    """This reducer initialization loads the global counts from the provided file and prepares data structures for scoring.
-    It reads the total number of reviews and the count of reviews per category, which are necessary for computing the chi-square scores. 
-    It also initializes a heap to keep the top terms per category."""
     def reducer_score_init(self):
+        """Load global counts and initialize reducer-local heaps."""
         self.total_reviews = 0
         self.category_counts: dict[str, int] = {}
 
@@ -67,9 +82,13 @@ class ChiSquareTopTerms(MRJob):
             category: [] for category in self.category_counts
         }
 
-    """This reducer method computes the chi-square score (according to the formula in the slides) for each term/category pair and stores them in a heap.
-    This allows for us to efficiently get the top 75 terms per category without additional memory and sorting."""
     def reducer_score_term(self, term: str, rows):
+        """Compute chi-square scores for one term across all categories.
+
+        Args:
+            term: The term being scored.
+            rows: Count-table rows for ``term`` emitted by the mapper.
+        """
         term_count = 0
         term_category_counts: dict[str, int] = {}
 
@@ -116,20 +135,34 @@ class ChiSquareTopTerms(MRJob):
             }
             heap = self.local_top_by_category[category]
             candidate = (chi_square, term, row)
+
+            # Keep only reducer-local top candidates per category so the second
+            # step merges a much smaller candidate set.
             if len(heap) < TOP_N:
                 heapq.heappush(heap, candidate)
             elif candidate > heap[0]:
                 heapq.heapreplace(heap, candidate)
 
-    """This method is called on the final heaps per category and yields the top terms for each category."""
     def reducer_score_final(self):
+        """Emit reducer-local top candidates after all terms are processed.
+
+        Yields:
+            tuple[str, dict]: Candidate top-term rows keyed by category.
+        """
         for category, heap in self.local_top_by_category.items():
-            # shape of heap - List[Tuple[chi_square_score, term, row_dict]]. 
             for _, _, row in heap:
                 yield category, row
 
-    """This method selects the final top 75 terms per category from the outputs of the previous reducer."""
     def reducer_keep_top_terms(self, category: str, rows):
+        """Select the final top terms for one category.
+
+        Args:
+            category: Product category being finalized.
+            rows: Reducer-local candidate rows for ``category``.
+
+        Yields:
+            tuple[str, dict]: Final ranked rows for ``category``.
+        """
         top_rows = heapq.nlargest(
             TOP_N,
             rows,
@@ -140,31 +173,41 @@ class ChiSquareTopTerms(MRJob):
             row["rank"] = rank
             yield category, row
 
-    """Helper method to read the global counts file and yield key-value pairs for the reducer initialization step."""
     def _iter_count_file(self, path: str):
+        """Iterate through the global-count side file.
+
+        Args:
+            path: Local path to the side file produced by the global-count job.
+
+        Yields:
+            tuple[list | tuple, int]: Parsed key/value pairs from the side file.
+        """
         with Path(path).open(encoding="utf-8") as handle:
             for line in handle:
                 if line.strip():
                     yield self.parse_input(line)
 
-    """Again a main method where we define the steps of the job, but this time we have two steps.
-    The first step computes the chi-square scores and keeps the top terms per category locally in each reducer, 
-    and the second step merges those local top terms to get the final top 75 per category."""
     def steps(self):
+        """Define the two-step chi-square scoring pipeline.
+
+        Returns:
+            list[MRStep]: One scoring step followed by one merge/finalization
+            step.
+        """
         return [
             MRStep(
-                mapper = self.mapper_group_counts_by_term,
-                reducer_init = self.reducer_score_init,
-                reducer = self.reducer_score_term,
-                reducer_final = self.reducer_score_final,
-                jobconf = {
+                mapper=self.mapper_group_counts_by_term,
+                reducer_init=self.reducer_score_init,
+                reducer=self.reducer_score_term,
+                reducer_final=self.reducer_score_final,
+                jobconf={
                     "mapreduce.job.reduces": str(24),
                     "mapred.reduce.tasks": str(24),
                 },
             ),
             MRStep(
-                reducer = self.reducer_keep_top_terms,
-                jobconf = {
+                reducer=self.reducer_keep_top_terms,
+                jobconf={
                     "mapreduce.job.reduces": str(4),
                     "mapred.reduce.tasks": str(4),
                 },

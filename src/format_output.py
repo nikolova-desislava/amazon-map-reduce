@@ -21,7 +21,8 @@ from mrjob.protocol import RawValueProtocol
 class FormatOutput(MRJob):
     """Final job: produce category lines and the merged dictionary line."""
 
-    """We use one reducer here to ensure the final output is globally ordered and to avoid post-processing."""
+    # One reducer guarantees globally ordered final output without any
+    # additional post-processing step after MapReduce completes.
     OUTPUT_PROTOCOL = RawValueProtocol
     JOBCONF = {
         "mapreduce.job.reduces": "1",
@@ -29,6 +30,16 @@ class FormatOutput(MRJob):
     }
 
     def mapper(self, _, line: str):
+        """Convert one scored row into category and merged-dictionary streams.
+
+        Args:
+            _: Unused input key provided by Hadoop Streaming.
+            line: One JSON key/value line produced by ``chi_square_top_terms``.
+
+        Yields:
+            tuple[str, tuple]: Records keyed by ``"ALL"`` so one reducer can
+            format the final output deterministically.
+        """
         try:
             category_text, value_text = line.rstrip("\n").split("\t", 1)
             category = json.loads(category_text)
@@ -43,9 +54,16 @@ class FormatOutput(MRJob):
         yield "ALL", ("CATEGORY", category, row)
         yield "ALL", ("MERGED", term)
 
-    """This reducer collects all the terms for each category and the merged dictionary terms, sorts them, and formats the output as required
-    in the assignment description - one line per category and top 75 terms, and finally one line with the merged dictionary terms."""
     def reducer(self, _output_key: str, rows):
+        """Format the final assignment output.
+
+        Args:
+            _output_key: Constant key used to route every record to one reducer.
+            rows: All category rows and merged-dictionary terms.
+
+        Yields:
+            tuple[None, str]: Final plain-text output lines.
+        """
         rows_by_category: dict[str, list[dict]] = {}
         merged_terms: set[str] = set()
 
