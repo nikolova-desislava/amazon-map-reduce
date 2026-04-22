@@ -41,7 +41,7 @@ class ChiSquareCounts(MRJob):
             self.stopwords = {line.strip().lower() for line in handle if line.strip()}
 
     def mapper(self, _, line: str):
-        """For each review, emit the document-frequency count records.
+        """Emit the document-frequency count records for each review.
 
         Args:
             _: Unused input key provided by Hadoop Streaming.
@@ -68,7 +68,7 @@ class ChiSquareCounts(MRJob):
             yield ("TERM_CATEGORY", term, category), 1
 
     def combiner(self, key, counts):
-        """Before the shuffle phase, sum partial counts locally.
+        """Sum partial counts locally (performed before the shuffle phase).
 
         Args:
             key: Count-table key emitted by the mapper.
@@ -80,7 +80,7 @@ class ChiSquareCounts(MRJob):
         yield key, sum(counts)
 
     def reducer(self, key, counts):
-        """After shuffle and sort, compute the final count for one key.
+        """Compute the final count for one key (this is performed after shuffle and sort).
 
         Args:
             key: Count-table key emitted by the mapper.
