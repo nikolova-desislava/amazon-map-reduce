@@ -25,20 +25,17 @@ class ChiSquareTopTerms(MRJob):
         super().configure_args()
         self.add_file_arg(
             "--global-counts-file",
-            required=True,
-            help="Output file produced by src/chi_square_global_counts.py.",
+            required=True
         )
         self.add_passthru_arg(
             "--score-reducers",
             type=int,
-            default=24,
-            help="Number of reducers for chi-square scoring and local pruning.",
+            default=24
         )
         self.add_passthru_arg(
             "--merge-reducers",
             type=int,
             default=4,
-            help="Number of reducers for merging local top-term candidates.",
         )
 
     def parse_input(self, line: str):

@@ -34,8 +34,7 @@ class ChiSquareCounts(MRJob):
         super().configure_args()
         self.add_file_arg(
             "--stopwords",
-            required=True,
-            help="Path to newline-separated stopwords.",
+            required=True
         )
 
     """Before processing any of the reviews, we read and store the stopwords in the mapper initialization step.
