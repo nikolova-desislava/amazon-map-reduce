@@ -41,8 +41,6 @@ class ChiSquareTopTerms(MRJob):
             help="Number of reducers for merging local top-term candidates.",
         )
 
-    """Function to process the input, which is the output of job1 - chi_square_counts.py.
-    Transforms the input lines into key-value pairs for the mapper to use."""
     def parse_input(self, line: str):
         key_text, value_text = line.rstrip("\n").split("\t", 1)
         return json.loads(key_text), json.loads(value_text)
@@ -156,12 +154,11 @@ class ChiSquareTopTerms(MRJob):
             yield category, row
 
     """Helper method to read the global counts file and yield key-value pairs for the reducer initialization step."""
-    @classmethod
-    def _iter_count_file(cls, path: str):
+    def _iter_count_file(self, path: str):
         with Path(path).open(encoding="utf-8") as handle:
             for line in handle:
                 if line.strip():
-                    yield cls.parse_input(line)
+                    yield self.parse_input(line)
 
     """Again a main method where we define the steps of the job, but this time we have two steps.
     The first step computes the chi-square scores and keeps the top terms per category locally in each reducer, 

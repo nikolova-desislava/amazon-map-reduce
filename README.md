@@ -95,7 +95,6 @@ Define the assignment tokenizer. The delimiter set includes whitespace, tabs, ne
 Defines command-line parameters:
 
 - `--stopwords`: path to the stopword file. Required.
-- `--num-reducers`: number of reducers for the counting job. Default is `24`.
 
 `mrjob` uploads the stopword file to Hadoop workers automatically because it is registered with `add_file_arg`.
 
@@ -108,7 +107,7 @@ Defines the single MapReduce step:
 - combiner sums local counts,
 - reducer sums global counts.
 
-The step also sets the Hadoop reducer count from `--num-reducers`.
+The step uses a fixed Hadoop reducer count of `24`.
 
 **`ChiSquareCounts.mapper_init(self)`**
 
@@ -442,7 +441,6 @@ RUNNER=local|hadoop
 HADOOP_STREAMING_JAR=/usr/lib/hadoop/tools/lib/hadoop-streaming-3.3.6.jar
 WORK_DIR=hdfs:///user/$USER/dic2026_assignment1_work
 TOP_N=75
-COUNT_REDUCERS=48
 SCORE_REDUCERS=48
 TOP_MERGE_REDUCERS=8
 PYTHON=python3
@@ -458,7 +456,6 @@ From the project directory on the cluster:
 RUNNER=hadoop \
 HADOOP_STREAMING_JAR=/usr/lib/hadoop/tools/lib/hadoop-streaming-3.3.6.jar \
 WORK_DIR=hdfs:///user/$USER/dic2026_assignment1_dev_work \
-COUNT_REDUCERS=24 \
 SCORE_REDUCERS=24 \
 TOP_MERGE_REDUCERS=4 \
 bash src/run_all_jobs.sh \
@@ -481,7 +478,6 @@ Run with timing:
 { time RUNNER=hadoop \
 HADOOP_STREAMING_JAR=/usr/lib/hadoop/tools/lib/hadoop-streaming-3.3.6.jar \
 WORK_DIR=hdfs:///user/$USER/dic2026_assignment1_full_work \
-COUNT_REDUCERS=48 \
 SCORE_REDUCERS=48 \
 TOP_MERGE_REDUCERS=8 \
 bash src/run_all_jobs.sh \
